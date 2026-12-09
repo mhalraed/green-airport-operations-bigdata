@@ -20,7 +20,7 @@ warehouse, so the Spark cluster does not need to run. The tabs use the same code
 """ + colab.TOKEN_NOTE + """
 
 Then Runtime > Run all. The last cell shows the dashboard and prints a public link (valid while this notebook runs)."""),
-    colab.code('%pip install -q gradio==4.44.1 huggingface_hub==0.25.2 "databricks-sql-connector[pyarrow]==4.6.0"'),
+    colab.code('%pip install -q gradio==4.44.1 huggingface_hub==0.25.2 fastapi==0.115.6 starlette==0.41.3 "databricks-sql-connector[pyarrow]==4.6.0"'),
     colab.code("""# Project code from GitHub: scenario calculator and dashboard tabs (src/)
 import os
 import subprocess
