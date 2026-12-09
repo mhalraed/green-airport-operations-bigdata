@@ -38,6 +38,10 @@ from pyspark.sql.window import Window
 from pyspark.ml import Pipeline
 from pyspark.ml.feature import StringIndexer, OneHotEncoder, VectorAssembler
 from pyspark.ml.regression import LinearRegression
+from pyspark.ml.functions import vector_to_array, array_to_vector
+from pyspark.ml.stat import Summarizer
+from pyspark.mllib.linalg import Vectors as MLlibVectors
+from pyspark.mllib.linalg.distributed import RowMatrix
 
 CATALOG = "new"
 SCHEMA = "airgreenops"
@@ -98,8 +102,13 @@ arrivals = arrivals.cache()
 print("Departures:", departures.count(), "| Arrivals:", arrivals.count())""")
 
 code("""# Airport effects from a fixed-effects linear regression (Spark, normal equations)
-# Every airport gets its own dummy (no intercept), so each airport effect has a standard error.
-# Effects are centred on the flight-weighted network average: 0 = average airport.
+# Every airport gets its own dummy (no intercept). Effects are centred on the flight-weighted network average:
+# 0 = average airport.
+# Standard errors: an airport coefficient is the airport's level at the reference category of every control, so its own
+# standard error mostly measures the uncertainty of those reference categories, which all airports share. The centred
+# effect is a contrast of the airport coefficients (own coefficient minus the weighted mean), so its standard error comes
+# from their full covariance matrix. Flights at the same airport on the same day share weather and runway conditions,
+# so the covariance is cluster-robust with airport x date clusters (sandwich estimator with the CR1 small-sample factor).
 
 def airport_effects(df, cat_controls, num_controls, label):
     data = df
@@ -120,22 +129,43 @@ def airport_effects(df, cat_controls, num_controls, label):
     lr_model = model.stages[-1]
     n = len(airports)
 
-    effects = pd.DataFrame({
-        "airport": airports,
-        "level_min": lr_model.coefficients.toArray()[:n],
-        "se_min": lr_model.summary.coefficientStandardErrors[:n],
-    })
+    effects = pd.DataFrame({"airport": airports, "level_min": lr_model.coefficients.toArray()[:n]})
     counts = data.groupBy("airport").count().toPandas()
-    effects = effects.merge(counts, on="airport")
-    weighted_mean = np.average(effects["level_min"], weights=effects["count"])
-    effects["effect_min"] = effects["level_min"] - weighted_mean
+    effects = effects.merge(counts, on="airport").set_index("airport").loc[airports].reset_index()
+    weights = (effects["count"] / effects["count"].sum()).to_numpy()
+    effects["effect_min"] = effects["level_min"] - weights @ effects["level_min"].to_numpy()
+
+    # Covariance matrix of the coefficients: (X'X)^-1 M (X'X)^-1, M = sum over clusters of (sum of x * residual)^2
+    scored = model.transform(data).select("airport", "flight_date", "features", (F.col("taxi_min") - F.col("prediction")).alias("resid"))
+    bread = np.linalg.inv(RowMatrix(scored.select("features").rdd.map(lambda r: MLlibVectors.fromML(r.features))).computeGramianMatrix().toArray())
+    cluster_scores = (
+        scored
+        .withColumn("score", array_to_vector(F.transform(vector_to_array("features"), lambda v: v * F.col("resid"))))
+        .groupBy("airport", "flight_date").agg(Summarizer.sum(F.col("score")).alias("score"))
+        .cache()
+    )
+    meat = RowMatrix(cluster_scores.select("score").rdd.map(lambda r: MLlibVectors.fromML(r.score))).computeGramianMatrix().toArray()
+    n_obs, n_par, n_clusters = lr_model.summary.numInstances, lr_model.numFeatures, cluster_scores.count()
+    cluster_scores.unpersist()
+    cov_cluster = bread @ meat @ bread * n_clusters / (n_clusters - 1) * (n_obs - 1) / (n_obs - n_par)
+    sigma2 = lr_model.summary.meanSquaredError * n_obs / lr_model.summary.degreesOfFreedom
+    cov_iid = sigma2 * bread
+    # Check: the conventional standard errors from this matrix must equal Spark's
+    spark_se = np.array(lr_model.summary.coefficientStandardErrors)
+    assert np.allclose(np.sqrt(np.diag(cov_iid)), spark_se, rtol=1e-2), "covariance matrix does not match Spark's standard errors"
+
+    contrast = np.eye(n) - np.outer(np.ones(n), weights)  # centred effect = contrast @ airport coefficients
+    effects["se_min"] = np.sqrt(np.diag(contrast @ cov_cluster[:n, :n] @ contrast.T))
+    se_iid = np.sqrt(np.diag(contrast @ cov_iid[:n, :n] @ contrast.T))
     effects["ci_low"] = effects["effect_min"] - 1.96 * effects["se_min"]
     effects["ci_high"] = effects["effect_min"] + 1.96 * effects["se_min"]
     effects["spec"] = label
     # Spark reports R2 against zero when there is no intercept; report the usual (centred) R2 instead
     var_y = data.agg(F.var_pop("taxi_min")).first()[0]
     r2_centred = 1 - lr_model.summary.meanSquaredError / var_y
-    print(f"{label}: {int(lr_model.summary.numInstances):,} flights, R2 (centred) = {r2_centred:.3f}")
+    print(f"{label}: {int(n_obs):,} flights in {n_clusters:,} airport-days, R2 (centred) = {r2_centred:.3f}")
+    print(f"  median standard error of the centred effect (min): clustered {np.median(effects['se_min']):.4f}, "
+          f"conventional {np.median(se_iid):.4f}; median standard error of the uncentred coefficient {np.median(spark_se[:n]):.4f}")
     return effects[["spec", "airport", "count", "effect_min", "se_min", "ci_low", "ci_high"]]
 
 
@@ -182,9 +212,9 @@ ranking["rank_adjusted"] = ranking["adjusted_co2_kg_per_movement"].rank()
 ranking["rank_raw"] = ranking["co2_kg_per_movement"].rank()
 ranking["rank_no_airline"] = ranking["adjusted_no_airline"].rank()
 ranking["rank_em06ds"] = ranking["green_operations_score"].rank(ascending=False)
-# Conventional OLS standard errors treat flights as independent; flights at the same airport on the same day share
-# weather and runway conditions, so these intervals are likely too narrow. Year-to-year stability (below) is the main check.
-ranking["ci_excludes_zero_conventional"] = (ranking["adjusted_ci_high"] < 0) | (ranking["adjusted_ci_low"] > 0)
+# Intervals are clustered by airport and day. The taxi-out and taxi-in effects are combined as if independent.
+# Year-to-year stability (below) is a second check.
+ranking["ci_excludes_zero"] = (ranking["adjusted_ci_high"] < 0) | (ranking["adjusted_ci_low"] > 0)
 ranking = ranking.sort_values("rank_adjusted")
 
 spark.createDataFrame(ranking).write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable("rq2_airport_ranking")
@@ -197,7 +227,7 @@ print("Airports compared:", len(ranking))
 print("Spearman rank correlation, adjusted vs raw CO2 per movement:", spearman("rank_adjusted", "rank_raw"))
 print("Spearman rank correlation, adjusted vs adjusted without airline control:", spearman("rank_adjusted", "rank_no_airline"))
 print("Spearman rank correlation, adjusted vs EM06DS green score:", spearman("rank_adjusted", "rank_em06ds"))
-print("Airports whose conventional 95% CI excludes 0 (likely too narrow, see note):", int(ranking["ci_excludes_zero_conventional"].sum()))
+print("Airports whose 95% CI (clustered by airport and day) excludes 0:", int(ranking["ci_excludes_zero"].sum()))
 
 cols = ["airport", "movements", "adjusted_co2_kg_per_movement", "adjusted_ci_low", "adjusted_ci_high",
         "taxi_out_effect_min", "taxi_in_effect_min", "co2_kg_per_movement", "rank_adjusted", "rank_raw", "rank_em06ds"]
@@ -266,7 +296,7 @@ print(years.round(1).sort_values("adj_2025").to_string())""")
 
 code("""# What are the better airports doing differently? Airport characteristics vs adjusted performance
 
-# Runways from OurAirports (open, paved length at least 5,000 ft)
+# Runways from OurAirports (open, at least 5,000 ft long; surface is not filtered)
 airports_csv = spark.read.option("header", "true").csv(f"{ROOT}/raw/airports/airports.csv").select("ident", "iata_code")
 runways_csv = spark.read.option("header", "true").csv(f"{ROOT}/raw/airports/runways.csv")
 runways = (
