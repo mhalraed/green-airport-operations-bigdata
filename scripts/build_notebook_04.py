@@ -42,6 +42,7 @@ spark.sql(f"USE SCHEMA `{SCHEMA}`")
 SEED = 42
 CO2_FACTOR = 3.16
 TRAIN_SAMPLE_ROWS = 2_000_000
+SAMPLE_KEY = ["flight_date", "airline", "flight_number", "origin"]  # identifies a flight for the training sample
 
 # Airports with an hourly weather station (notebook 01)
 WEATHER_AIRPORTS = ["LAX", "SFO", "SEA", "LAS", "DEN", "ORD", "DFW", "ATL", "MIA", "JFK"]
@@ -86,7 +87,7 @@ model_data = (
          .otherwise("train")
     )
     .select(
-        "set", "year", "flight_date",
+        "set", "year", "flight_date", "flight_number",
         *CATEGORICAL,
         *NUMERIC,
         "fuel_burn_kg_per_min",
@@ -151,7 +152,7 @@ print(by_class.to_string(index=False))""")
 md("""## 2. Predictive models on the 2025 test set
 
 The linear regression, LightGBM and the MLP use the same features, known before pushback; the historical average uses
-only airport, hour and month. Training sample: 2M flights from Jan 2023 - Sep 2024
+only airport, hour and month. Training sample: about 2M flights from Jan 2023 - Sep 2024, chosen by a hash of the flight key
 (the linear regression uses the full training set in Spark). Validation (Oct - Dec 2024) is used for early stopping only.""")
 
 code("""# Training sample, validation and test sets as pandas data frames
@@ -159,9 +160,19 @@ train_count = model_data.where(F.col("set") == "train").count()
 fraction = min(1.0, TRAIN_SAMPLE_ROWS / train_count)
 
 cols = CATEGORICAL + NUMERIC + ["fuel_burn_kg_per_min", TARGET]
-train_pd = model_data.where(F.col("set") == "train").sample(False, fraction, seed=SEED).select(cols).toPandas()
-val_pd = model_data.where(F.col("set") == "val").select(cols).toPandas()
-test_pd = model_data.where(F.col("set") == "test").select(cols + ["flight_date"]).toPandas()
+# The training sample is chosen by a hash of the flight key, so every rebuild of Gold picks the same flights
+# (Spark's sample() depends on how the table is split into files). All frames are sorted so row order is fixed too.
+in_sample = F.pmod(F.xxhash64(*SAMPLE_KEY), F.lit(1_000_000)) < F.lit(int(round(fraction * 1_000_000)))
+
+
+def to_sorted_pandas(df, keep):
+    pdf = df.select(*dict.fromkeys(SAMPLE_KEY + keep)).toPandas()
+    return pdf.sort_values(list(dict.fromkeys(SAMPLE_KEY + keep)), kind="mergesort").reset_index(drop=True)[keep]
+
+
+train_pd = to_sorted_pandas(model_data.where((F.col("set") == "train") & in_sample), cols)
+val_pd = to_sorted_pandas(model_data.where(F.col("set") == "val"), cols)
+test_pd = to_sorted_pandas(model_data.where(F.col("set") == "test"), cols + ["flight_date"])
 
 for d in (train_pd, val_pd, test_pd):
     for c in CATEGORICAL:
