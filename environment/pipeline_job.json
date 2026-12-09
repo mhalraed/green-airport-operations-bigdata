@@ -1,0 +1,213 @@
+{
+ "name": "airgreenops-pipeline",
+ "description": "Rebuilds the thesis results from the frozen input snapshot 2026-10-23, one notebook after another: 01 -> 02 -> 04 -> 05 -> 06 -> 08. Notebook 03 (dashboard) is interactive and notebook 07 (timing benchmark) starts its own clusters, so neither is part of this job.",
+ "max_concurrent_runs": 1,
+ "timeout_seconds": 21600,
+ "tags": {
+  "project": "airgreenops-thesis"
+ },
+ "job_clusters": [
+  {
+   "job_cluster_key": "airgreenops",
+   "new_cluster": {
+    "spark_version": "15.4.x-scala2.12",
+    "node_type_id": "m5d.xlarge",
+    "driver_node_type_id": "m5d.xlarge",
+    "num_workers": 2,
+    "data_security_mode": "SINGLE_USER",
+    "spark_conf": {
+     "spark.sql.adaptive.enabled": "true"
+    },
+    "aws_attributes": {
+     "availability": "SPOT_WITH_FALLBACK",
+     "first_on_demand": 1,
+     "zone_id": "auto"
+    },
+    "custom_tags": {
+     "project": "airgreenops-thesis"
+    },
+    "single_user_name": "__WORKSPACE_USER__"
+   }
+  }
+ ],
+ "tasks": [
+  {
+   "task_key": "01_ingestion_etl",
+   "job_cluster_key": "airgreenops",
+   "notebook_task": {
+    "notebook_path": "/Workspace/Users/__WORKSPACE_USER__/green-airport-operations-bigdata/notebooks/01_airgreenops_ingestion_etl",
+    "source": "WORKSPACE",
+    "base_parameters": {
+     "input_snapshot": "2026-10-23"
+    }
+   },
+   "libraries": [
+    {
+     "pypi": {
+      "package": "seaborn==0.13.2"
+     }
+    },
+    {
+     "pypi": {
+      "package": "lightgbm==4.5.0"
+     }
+    },
+    {
+     "pypi": {
+      "package": "shap==0.46.0"
+     }
+    }
+   ]
+  },
+  {
+   "task_key": "02_mlp_benchmark",
+   "depends_on": [
+    {
+     "task_key": "01_ingestion_etl"
+    }
+   ],
+   "job_cluster_key": "airgreenops",
+   "notebook_task": {
+    "notebook_path": "/Workspace/Users/__WORKSPACE_USER__/green-airport-operations-bigdata/notebooks/02_airgreenops_mlp_tuning_benchmark",
+    "source": "WORKSPACE"
+   },
+   "libraries": [
+    {
+     "pypi": {
+      "package": "seaborn==0.13.2"
+     }
+    },
+    {
+     "pypi": {
+      "package": "lightgbm==4.5.0"
+     }
+    },
+    {
+     "pypi": {
+      "package": "shap==0.46.0"
+     }
+    }
+   ]
+  },
+  {
+   "task_key": "04_rq1_drivers",
+   "depends_on": [
+    {
+     "task_key": "02_mlp_benchmark"
+    }
+   ],
+   "job_cluster_key": "airgreenops",
+   "notebook_task": {
+    "notebook_path": "/Workspace/Users/__WORKSPACE_USER__/green-airport-operations-bigdata/notebooks/04_rq1_taxi_time_drivers",
+    "source": "WORKSPACE"
+   },
+   "libraries": [
+    {
+     "pypi": {
+      "package": "seaborn==0.13.2"
+     }
+    },
+    {
+     "pypi": {
+      "package": "lightgbm==4.5.0"
+     }
+    },
+    {
+     "pypi": {
+      "package": "shap==0.46.0"
+     }
+    }
+   ]
+  },
+  {
+   "task_key": "05_rq2_airports",
+   "depends_on": [
+    {
+     "task_key": "04_rq1_drivers"
+    }
+   ],
+   "job_cluster_key": "airgreenops",
+   "notebook_task": {
+    "notebook_path": "/Workspace/Users/__WORKSPACE_USER__/green-airport-operations-bigdata/notebooks/05_rq2_airport_comparison",
+    "source": "WORKSPACE"
+   },
+   "libraries": [
+    {
+     "pypi": {
+      "package": "seaborn==0.13.2"
+     }
+    },
+    {
+     "pypi": {
+      "package": "lightgbm==4.5.0"
+     }
+    },
+    {
+     "pypi": {
+      "package": "shap==0.46.0"
+     }
+    }
+   ]
+  },
+  {
+   "task_key": "06_rq3_scenarios",
+   "depends_on": [
+    {
+     "task_key": "05_rq2_airports"
+    }
+   ],
+   "job_cluster_key": "airgreenops",
+   "notebook_task": {
+    "notebook_path": "/Workspace/Users/__WORKSPACE_USER__/green-airport-operations-bigdata/notebooks/06_rq3_operational_scenarios",
+    "source": "WORKSPACE"
+   },
+   "libraries": [
+    {
+     "pypi": {
+      "package": "seaborn==0.13.2"
+     }
+    },
+    {
+     "pypi": {
+      "package": "lightgbm==4.5.0"
+     }
+    },
+    {
+     "pypi": {
+      "package": "shap==0.46.0"
+     }
+    }
+   ]
+  },
+  {
+   "task_key": "08_figures_tables",
+   "depends_on": [
+    {
+     "task_key": "06_rq3_scenarios"
+    }
+   ],
+   "job_cluster_key": "airgreenops",
+   "notebook_task": {
+    "notebook_path": "/Workspace/Users/__WORKSPACE_USER__/green-airport-operations-bigdata/notebooks/08_figures_tables",
+    "source": "WORKSPACE"
+   },
+   "libraries": [
+    {
+     "pypi": {
+      "package": "seaborn==0.13.2"
+     }
+    },
+    {
+     "pypi": {
+      "package": "lightgbm==4.5.0"
+     }
+    },
+    {
+     "pypi": {
+      "package": "shap==0.46.0"
+     }
+    }
+   ]
+  }
+ ]
+}
