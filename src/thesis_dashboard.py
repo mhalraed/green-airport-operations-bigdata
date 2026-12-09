@@ -94,7 +94,7 @@ def add_tabs(gr, demo, data):
     with gr.Tab("Airport Performance: Comparable Conditions"):
         gr.Markdown("Extra ground CO2 per aircraft movement compared with the network average, holding airline, aircraft type, "
                     "time of day, season and traffic constant (RQ2, notebook 05). Negative = better than average. "
-                    "Intervals use conventional standard errors and are likely too narrow; the ranking is stable across 2023-2025.")
+                    "Intervals are 95% intervals clustered by airport and day; the ranking is stable across 2023-2025.")
         rq2_pick = gr.Dropdown(choices=airports, value=RQ2_DEFAULT, multiselect=True, label="Highlight airports")
         rq2_plot = gr.Plot(value=rq2_chart(data, RQ2_DEFAULT))
         rq2_df = gr.Dataframe(value=rq2_table(data, RQ2_DEFAULT), interactive=False)

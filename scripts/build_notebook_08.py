@@ -191,7 +191,7 @@ ax.set_yticks(range(len(r)))
 ax.set_yticklabels(r["airport"], fontsize=6)
 ax.invert_yaxis()
 ax.set_xlabel("Extra ground CO2 per movement vs network average (kg)")
-ax.set_title("Airport ground operations performance, 76 major U.S. airports\\n(blue = better than average, red = worse; conventional 95% intervals)", fontsize=10)
+ax.set_title("Airport ground operations performance, 76 major U.S. airports\\n(blue = better than average, red = worse; 95% intervals clustered by airport and day)", fontsize=10)
 save_fig(fig, 8, "RQ2 adjusted ground CO2 per movement by airport", "notebook 05, rq2_airport_ranking")
 
 fig, ax = plt.subplots(figsize=(5.5, 5))
