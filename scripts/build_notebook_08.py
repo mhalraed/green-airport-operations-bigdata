@@ -163,13 +163,14 @@ save_table(eff[["Factor", "minutes", "ci_low", "ci_high", "kg_co2_per_flight"]].
 
 code("""# Figure 7 and Table 3: EM06DS classification models under the time-based split (B5)
 cm = read("model_comparison_test_2025").sort_values("pr_auc")
+pr_chance = float(cm.loc[cm["model"] == "majority_class", "pr_auc"].iloc[0])  # = share of high-emission flights in 2025
 cm["model"] = cm["model"].map({"majority_class": "Majority class", "logistic_regression": "Logistic regression",
                                "gbt_classifier": "Gradient-boosted trees", "baseline_mlp": "Baseline MLP",
                                "deep_mlp": "Deep MLP", "wide_mlp": "Wide MLP"})
 fig, ax = plt.subplots(figsize=(7, 3))
 y = np.arange(len(cm))
 ax.barh(y + 0.2, cm["roc_auc"], 0.38, color=BLUE, label="ROC-AUC (chance = 0.50)")
-ax.barh(y - 0.2, cm["pr_auc"], 0.38, color=ORANGE, label="PR-AUC (chance = 0.27)")
+ax.barh(y - 0.2, cm["pr_auc"], 0.38, color=ORANGE, label=f"PR-AUC (chance = {pr_chance:.2f})")
 ax.set_yticks(y)
 ax.set_yticklabels(cm["model"])
 ax.set_xlim(0, 0.8)
