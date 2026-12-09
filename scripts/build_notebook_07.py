@@ -19,7 +19,7 @@ Two representative workloads from the thesis pipeline are timed on 25%, 50% and 
 1. **Congestion and aggregation (Spark SQL)**: departures and arrivals per airport-hour, joined back to every flight, then
    airport-level aggregates (shuffle-heavy, as in notebooks 01 and 05).
 2. **Fixed-effects regression (Spark MLlib)**: the RQ2 taxi-out model with airport, airline, aircraft family and time dummies
-   solved with the normal equations (notebook 05).
+   solved with the normal equations (notebook 05), without RQ2's same-hour departure and arrival counts.
 
 The notebook is run once per cluster size (1, 2 and 4 workers), each on its own fixed-size job cluster with the widget
 `expected_workers` set; each run appends its timings to `scaling_benchmark`.""")

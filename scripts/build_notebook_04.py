@@ -150,7 +150,8 @@ print(by_class.to_string(index=False))""")
 
 md("""## 2. Predictive models on the 2025 test set
 
-All models use the same features, known before pushback. Training sample: 2M flights from Jan 2023 - Sep 2024
+The linear regression, LightGBM and the MLP use the same features, known before pushback; the historical average uses
+only airport, hour and month. Training sample: 2M flights from Jan 2023 - Sep 2024
 (the linear regression uses the full training set in Spark). Validation (Oct - Dec 2024) is used for early stopping only.""")
 
 code("""# Training sample, validation and test sets as pandas data frames
