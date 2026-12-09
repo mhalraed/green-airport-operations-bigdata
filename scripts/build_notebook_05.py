@@ -110,7 +110,7 @@ code("""# Airport effects from a fixed-effects linear regression (Spark, normal 
 # from their full covariance matrix. Flights at the same airport on the same day share weather and runway conditions,
 # so the covariance is cluster-robust with airport x date clusters (sandwich estimator with the CR1 small-sample factor).
 
-def airport_effects(df, cat_controls, num_controls, label):
+def airport_effects(df, cat_controls, num_controls, label, standard_errors=True):
     data = df
     for c in ["airport"] + cat_controls:
         data = data.withColumn(c, F.col(c).cast("string"))
@@ -134,6 +134,15 @@ def airport_effects(df, cat_controls, num_controls, label):
     effects = effects.merge(counts, on="airport").set_index("airport").loc[airports].reset_index()
     weights = (effects["count"] / effects["count"].sum()).to_numpy()
     effects["effect_min"] = effects["level_min"] - weights @ effects["level_min"].to_numpy()
+
+    var_y = data.agg(F.var_pop("taxi_min")).first()[0]
+    r2_centred = 1 - lr_model.summary.meanSquaredError / var_y
+    if not standard_errors:
+        # Point estimates only (year-by-year stability check)
+        print(f"{label}: {int(lr_model.summary.numInstances):,} flights, R2 (centred) = {r2_centred:.3f}")
+        effects["spec"] = label
+        effects["se_min"] = effects["ci_low"] = effects["ci_high"] = np.nan
+        return effects[["spec", "airport", "count", "effect_min", "se_min", "ci_low", "ci_high"]]
 
     # Covariance matrix of the coefficients: (X'X)^-1 M (X'X)^-1, M = sum over clusters of (sum of x * residual)^2
     scored = model.transform(data).select("airport", "flight_date", "features", (F.col("taxi_min") - F.col("prediction")).alias("resid"))
@@ -160,9 +169,7 @@ def airport_effects(df, cat_controls, num_controls, label):
     effects["ci_low"] = effects["effect_min"] - 1.96 * effects["se_min"]
     effects["ci_high"] = effects["effect_min"] + 1.96 * effects["se_min"]
     effects["spec"] = label
-    # Spark reports R2 against zero when there is no intercept; report the usual (centred) R2 instead
-    var_y = data.agg(F.var_pop("taxi_min")).first()[0]
-    r2_centred = 1 - lr_model.summary.meanSquaredError / var_y
+    # Spark reports R2 against zero when there is no intercept; the usual (centred) R2 is computed above
     print(f"{label}: {int(n_obs):,} flights in {n_clusters:,} airport-days, R2 (centred) = {r2_centred:.3f}")
     print(f"  median standard error of the centred effect (min): clustered {np.median(effects['se_min']):.4f}, "
           f"conventional {np.median(se_iid):.4f}; median standard error of the uncentred coefficient {np.median(spark_se[:n]):.4f}")
@@ -187,7 +194,7 @@ def adjusted(out_eff, in_eff, label):
     i = in_eff.set_index("airport")
     a = pd.DataFrame({"departures": o["count"], "arrivals": i["count"],
                       "taxi_out_effect_min": o["effect_min"], "taxi_in_effect_min": i["effect_min"],
-                      "taxi_out_se": o["se_min"], "taxi_in_se": i["se_min"]}).dropna()
+                      "taxi_out_se": o["se_min"], "taxi_in_se": i["se_min"]}).dropna(subset=["departures", "arrivals", "taxi_out_effect_min", "taxi_in_effect_min"])
     w_out = a["departures"] / (a["departures"] + a["arrivals"])
     a["effect_min_per_movement"] = w_out * a["taxi_out_effect_min"] + (1 - w_out) * a["taxi_in_effect_min"]
     a["se_min_per_movement"] = np.sqrt((w_out * a["taxi_out_se"]) ** 2 + ((1 - w_out) * a["taxi_in_se"]) ** 2)
@@ -280,8 +287,8 @@ code("""# Robustness: is each airport's performance stable from year to year?
 CATS_NO_YEAR = [c for c in CATS if c != "year"]
 by_year = []
 for yr in [2023, 2024, 2025]:
-    o = airport_effects(departures.where(F.col("year") == yr), CATS_NO_YEAR, NUMS, f"taxi_out_{yr}")
-    i = airport_effects(arrivals.where(F.col("year") == yr), CATS_NO_YEAR, NUMS, f"taxi_in_{yr}")
+    o = airport_effects(departures.where(F.col("year") == yr), CATS_NO_YEAR, NUMS, f"taxi_out_{yr}", standard_errors=False)
+    i = airport_effects(arrivals.where(F.col("year") == yr), CATS_NO_YEAR, NUMS, f"taxi_in_{yr}", standard_errors=False)
     a = adjusted(o, i, str(yr))[["airport", "adjusted_co2_kg_per_movement"]].rename(columns={"adjusted_co2_kg_per_movement": f"adj_{yr}"})
     by_year.append(a.set_index("airport"))
 
