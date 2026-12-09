@@ -164,6 +164,7 @@ dep_agg = (
         F.sum(F.col("excess_out") * F.col("fuel_burn_kg_per_min") * (1 - F.col("gate_peak"))).alias("excess_fuel_kg_offpeak"),
         F.sum(F.col("excess_out") * (1 - F.col("gate_peak"))).alias("excess_min_offpeak"),
         F.avg("gate_peak").alias("gate_peak_share"),
+        F.sum("gate_peak").alias("gate_peak_departures"),
         *[F.sum(F.when(F.col("set_weather") == s, F.greatest(F.col("taxi_out_clean") - wu, F.lit(0.0)) * F.col("fuel_burn_kg_per_min")).otherwise(0)).alias(f"set_out_fuel_{s}_w{wu}")
           for s in ["eligible", "unknown"] for wu in sorted(set(A["warmup_min"]))],
         *[F.sum(F.when(F.col("set_weather") == s, F.greatest(F.col("taxi_out_clean") - F.col("excess_out") * h - wu, F.lit(0.0)) * F.col("fuel_burn_kg_per_min")).otherwise(0)).alias(f"set_out_fuel_{s}_w{wu}_h{int(round(h * 100))}")
@@ -237,13 +238,14 @@ def scenario(p):
     t["apu_baseline_kg"] = t["turn_min_total"] * p["apu_share_of_turn"] * t_apu * CO2
 
     out = (
-        d.groupby("airport")[["departures", "out_fuel_kg", "s1_kg", "s1_offpeak_kg", "s2_out_kg", "s2_out_after_hold_kg", "gate_peak_share"]]
+        d.groupby("airport")[["departures", "out_fuel_kg", "s1_kg", "s1_offpeak_kg", "s2_out_kg", "s2_out_after_hold_kg", "gate_peak_departures"]]
         .agg({"departures": "sum", "out_fuel_kg": "sum", "s1_kg": "sum", "s1_offpeak_kg": "sum", "s2_out_kg": "sum",
-              "s2_out_after_hold_kg": "sum", "gate_peak_share": "mean"})
+              "s2_out_after_hold_kg": "sum", "gate_peak_departures": "sum"})
         .join(a.groupby("airport")[["arrivals", "in_fuel_kg", "s2_in_kg"]].sum(), how="outer")
         .join(t.groupby("airport")[["turns", "s3_kg", "apu_baseline_kg"]].sum(), how="outer")
         .fillna(0)
     )
+    out["gate_peak_share"] = out["gate_peak_departures"] / out["departures"].where(out["departures"] > 0)
     out["baseline_taxi_co2_kg"] = (out["out_fuel_kg"] + out["in_fuel_kg"]) * CO2
     out["baseline_ground_co2_kg"] = out["baseline_taxi_co2_kg"] + out["apu_baseline_kg"]
     out["s2_kg"] = out["s2_out_kg"] + out["s2_in_kg"]
@@ -289,10 +291,11 @@ checks = pd.DataFrame([
     {"measure": "1 Gate hold", "departure delay (wheels-off)": "unchanged by design: queue time moves to the gate",
      "runway capacity": "unchanged: same take-off sequence and times",
      "turnaround": "unchanged for the held flight; gate occupied longer",
-     "check in data": f"{central['gate_peak_share'].mean() * 100:.1f}% of departures are in hours when the airline has as many arrivals as departures (gate needed); variant 1b excludes them"},
+     "check in data": f"{central['gate_peak_departures'].sum() / central['departures'].sum() * 100:.1f}% of departures are in hours when the airline has as many arrivals as departures (gate needed); variant 1b excludes them"},
     {"measure": "2 Single-engine taxi", "departure delay (wheels-off)": "unchanged: taxi times kept",
      "runway capacity": "unchanged", "turnaround": "unchanged",
-     "check in data": "excluded in rain and at 3 deg C or below at the 10 weather airports; warm-up and cool-down minutes kept on two engines"},
+     "check in data": "taxi-out: excluded in rain and at 3 deg C or below at the 10 weather airports, assumed eligible share elsewhere; "
+                      "taxi-in: assumed eligible share at all airports (no arrival weather); warm-up and cool-down minutes kept on two engines"},
     {"measure": "3 Ground power at stand", "departure delay (wheels-off)": "unchanged",
      "runway capacity": "unchanged", "turnaround": "unchanged: turn times measured from data, not shortened",
      "check in data": "needs ground power and pre-conditioned air at gates (investment, not an operational constraint)"},
